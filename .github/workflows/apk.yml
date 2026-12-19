@@ -1,0 +1,46 @@
+name: Build APK enregistreur
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Signature stable
+        env:
+          KS_B64: ${{ secrets.KS_B64 }}
+          KS_PASS_S: ${{ secrets.KS_PASS }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/rec.jks"
+            echo "KS_FILE=$RUNNER_TEMP/rec.jks" >> "$GITHUB_ENV"
+            echo "KS_PASS=$KS_PASS_S" >> "$GITHUB_ENV"
+            echo "MODE=assembleRelease" >> "$GITHUB_ENV"
+          else
+            echo "MODE=assembleDebug" >> "$GITHUB_ENV"
+          fi
+      - name: Compiler
+        run: gradle $MODE --no-daemon --stacktrace
+      - name: Preparer l'APK
+        run: |
+          mkdir -p out
+          cp "$(find app/build/outputs/apk -name '*.apk' | head -1)" out/enregistreur.apk
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enregistreur
+          path: out/enregistreur.apk
+      - name: Publier la release
+        run: gh release create "apk-${{ github.run_number }}-${{ github.run_attempt }}" out/enregistreur.apk --title "Enregistreur ${{ github.run_number }}" --notes "APK enregistreur d'ecran" --latest
