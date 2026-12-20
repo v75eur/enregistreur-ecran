@@ -25,6 +25,7 @@ import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
 import java.io.File
+import android.speech.SpeechRecognizer
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -59,6 +60,9 @@ class RecService : Service() {
     private var audioTmp: File? = null
     private var audio: AudioEngine? = null
     private var calques: Calques? = null
+    private var plus: CalquesPlus? = null
+    private var transcript: Transcript? = null
+    private var dernierNiveau = 0f
     private var mode = 0
     private var code = 0
     private var data: Intent? = null
@@ -78,6 +82,13 @@ class RecService : Service() {
             A_STOP -> arreter()
             A_PAUSE -> pause(true)
             A_RESUME -> pause(false)
+            "com.v75eur.rec.MARQUER" -> if (etat == 2 || etat == 3) { Marqueurs.ajouter(ecoule()); info("⭐ Marqueur noté : " + String.format("%02d:%02d", ecoule()/1000/60, ecoule()/1000%60)) }
+            "com.v75eur.rec.TEXTE" -> {
+                val txt = intent.getStringExtra("texte") ?: ""
+                val col = intent.getIntExtra("couleur", 0)
+                val duree = intent.getLongExtra("duree", 3000)
+                if (txt.isNotBlank()) plus?.texteAnime(txt, Opt.COULEURS[col.coerceIn(0, Opt.COULEURS.size - 1)], duree)
+            }
             else -> if (etat == 0 && travaux == 0) stopSelf()
         }
         return START_NOT_STICKY
@@ -121,6 +132,7 @@ class RecService : Service() {
             if (Build.VERSION.SDK_INT >= 30) {
                 if (micOn || intOn) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 if (mode == 1 || bulleOn) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (Cfg.get(this, "trans", 0) == 1) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
             if (type == 0) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
             startForeground(NID, n, type)
@@ -210,6 +222,30 @@ class RecService : Service() {
         }
         if (Cfg.get(this, "flot", 1) == 1 || mode == 1) {
             c.panneau({ basculerPause() }, { arreter() }, mode == 0, prompt, mode == 0 && bulleOn)
+        }
+        val cp = CalquesPlus(this)
+        plus = cp
+        if (Cfg.get(this, "live", 0) == 1) cp.badgeLive()
+        if (Cfg.get(this, "vu", 0) == 1) cp.vuMetre { dernierNiveau }
+        val tr = Cfg.get(this, "trans", 0) == 1
+        if (tr) {
+            cp.sousTitres(Cfg.get(this, "tradOn", 0) == 1)
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                val t = Transcript(this) { texte, fini -> h.post { surTexte(texte, fini) } }
+                if (t.demarrer()) transcript = t else info("Transcription indisponible : " + t.erreur)
+            } else info("Transcription : permission micro manquante")
+        }
+        Marqueurs.reset()
+        val intro = Cfg.getStr(this, "introTxt", "").trim()
+        if (intro.isNotEmpty()) cp.texteAnime(intro, Opt.COULEURS[Cfg.get(this, "introCol", 0)], 3000)
+    }
+
+    private var dernierePhrase = ""
+    private fun surTexte(texte: String, fini: Boolean) {
+        plus?.texteSousTitre(texte)
+        if (fini && texte.isNotBlank()) {
+            dernierePhrase = texte
+            try { File(filesDir, "dernieres_phrases.txt").appendText(texte + "\n") } catch (e: Exception) {}
         }
     }
 
@@ -333,6 +369,10 @@ class RecService : Service() {
         projection = null
         try { calques?.retirerTout() } catch (e: Exception) {}
         calques = null
+        try { plus?.retirerTout() } catch (e: Exception) {}
+        plus = null
+        try { transcript?.arreter() } catch (e: Exception) {}
+        transcript = null
         val s = sortie
         if (s != null) Stock.finir(this, s, false)
         sortie = null
@@ -386,8 +426,16 @@ class RecService : Service() {
         try { ae?.arreter() } catch (e: Exception) {}
         try { projection?.stop() } catch (e: Exception) {}
         projection = null
-        try { calques?.retirerTout() } catch (e: Exception) {}
-        calques = null
+        val outro = Cfg.getStr(this, "outroTxt", "").trim()
+        if (outro.isNotEmpty()) { plus?.texteAnime(outro, Opt.COULEURS[Cfg.get(this, "outroCol", 0)], 2500) }
+        try { transcript?.arreter() } catch (e: Exception) {}
+        transcript = null
+        h.postDelayed({
+            try { calques?.retirerTout() } catch (e: Exception) {}
+            calques = null
+            try { plus?.retirerTout() } catch (e: Exception) {}
+            plus = null
+        }, if (outro.isNotEmpty()) 2600 else 0)
         val s = sortie
         sortie = null
         val vt = videoTmp
@@ -448,6 +496,8 @@ class RecService : Service() {
             try { audio?.arreter() } catch (e: Exception) {}
             try { projection?.stop() } catch (e: Exception) {}
             try { calques?.retirerTout() } catch (e: Exception) {}
+            try { plus?.retirerTout() } catch (e: Exception) {}
+            try { transcript?.arreter() } catch (e: Exception) {}
         }
         super.onDestroy()
     }

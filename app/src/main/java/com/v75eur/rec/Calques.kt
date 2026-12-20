@@ -252,3 +252,269 @@ class Calques(private val c: Context) {
         btnPause = null
     }
 }
+
+/** Ajouts : badge LIVE, VU-mètre, sous-titres/traduction, texte animé par-dessus l'enregistrement. */
+class CalquesPlus(private val c: Context) {
+    private val wm = c.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val d = c.resources.displayMetrics.density
+    private val vues = ArrayList<View>()
+    private var vu: View? = null
+    private var sousTitre: TextView? = null
+    private var traduction: TextView? = null
+    private val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+
+    private fun params(w: Int, hh: Int): WindowManager.LayoutParams {
+        val p = WindowManager.LayoutParams(w, hh, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT)
+        p.gravity = Gravity.TOP or Gravity.START
+        return p
+    }
+
+    private fun ajouter(v: View, p: WindowManager.LayoutParams) { wm.addView(v, p); vues.add(v) }
+
+    fun badgeLive() {
+        val t = TextView(c)
+        t.text = "🔴 LIVE"
+        t.textSize = 14f
+        t.setTextColor(Color.WHITE)
+        t.setBackgroundColor(Color.argb(200, 185, 28, 28))
+        val q = (6 * d).toInt()
+        t.setPadding(q * 2, q, q * 2, q)
+        val p = params(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = (12 * d).toInt()
+        p.y = (40 * d).toInt()
+        ajouter(t, p)
+        val h = Handler(Looper.getMainLooper())
+        var on = true
+        val r = object : Runnable {
+            override fun run() { on = !on; t.alpha = if (on) 1f else 0.3f; h.postDelayed(this, 700) }
+        }
+        h.postDelayed(r, 700)
+    }
+
+    fun vuMetre(niveau: () -> Float) {
+        val fond = FrameLayout(c)
+        val barre = View(c)
+        barre.setBackgroundColor(Color.GREEN)
+        fond.setBackgroundColor(Color.argb(140, 30, 30, 30))
+        fond.addView(barre, FrameLayout.LayoutParams((6 * d).toInt(), 0, Gravity.BOTTOM))
+        val p = params((6 * d).toInt(), (90 * d).toInt())
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = (12 * d).toInt()
+        p.y = (90 * d).toInt()
+        ajouter(fond, p)
+        vu = fond
+        val h = Handler(Looper.getMainLooper())
+        val r = object : Runnable {
+            override fun run() {
+                val n = niveau().coerceIn(0f, 1f)
+                val lp = barre.layoutParams as FrameLayout.LayoutParams
+                lp.height = (n * 90 * d).toInt()
+                barre.setBackgroundColor(if (n > 0.85f) Color.RED else if (n > 0.5f) Color.YELLOW else Color.GREEN)
+                barre.layoutParams = lp
+                h.postDelayed(this, 120)
+            }
+        }
+        h.postDelayed(r, 120)
+    }
+
+    /** Sous-titre (bas) + traduction optionnelle (juste au-dessus), mis à jour par texte(). */
+    fun sousTitres(avecTraduction: Boolean) {
+        val dm = c.resources.displayMetrics
+        if (avecTraduction) {
+            val tt = TextView(c)
+            tt.textSize = 15f
+            tt.setTextColor(Color.YELLOW)
+            tt.setBackgroundColor(Color.argb(140, 0, 0, 0))
+            tt.gravity = Gravity.CENTER
+            val q = (8 * d).toInt()
+            tt.setPadding(q, q / 2, q, q / 2)
+            val p = params(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            p.gravity = Gravity.BOTTOM or Gravity.START
+            p.y = (110 * d).toInt()
+            ajouter(tt, p)
+            traduction = tt
+        }
+        val t = TextView(c)
+        t.textSize = 17f
+        t.setTextColor(Color.WHITE)
+        t.setBackgroundColor(Color.argb(160, 0, 0, 0))
+        t.gravity = Gravity.CENTER
+        val q = (10 * d).toInt()
+        t.setPadding(q, q / 2, q, q / 2)
+        val p = params(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        p.gravity = Gravity.BOTTOM or Gravity.START
+        p.y = (60 * d).toInt()
+        ajouter(t, p)
+        sousTitre = t
+    }
+
+    fun texteSousTitre(s: String) { sousTitre?.text = s }
+    fun texteTraduction(s: String) { traduction?.text = s }
+
+    /** Texte animé déclenché à la demande, disparaît tout seul après dureeMs. */
+    fun texteAnime(texte: String, couleur: Int, dureeMs: Long) {
+        val t = TextView(c)
+        t.text = texte
+        t.textSize = 26f
+        t.setTextColor(couleur)
+        t.setShadowLayer(6f, 2f, 2f, Color.BLACK)
+        val dm = c.resources.displayMetrics
+        val p = params(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = (dm.widthPixels * 0.1).toInt()
+        p.y = (dm.heightPixels * 0.35).toInt()
+        t.alpha = 0f
+        t.translationY = -40f
+        ajouter(t, p)
+        t.animate().alpha(1f).translationY(0f).setDuration(300).withEndAction {
+            t.postDelayed({
+                t.animate().alpha(0f).setDuration(300).withEndAction {
+                    try { wm.removeView(t) } catch (e: Exception) {}
+                    vues.remove(t)
+                }.start()
+            }, dureeMs)
+        }.start()
+    }
+
+    fun retirerTout() {
+        for (v in vues) { try { wm.removeView(v) } catch (e: Exception) {} }
+        vues.clear()
+        vu = null; sousTitre = null; traduction = null
+    }
+}
+
+/** Ajouts : badge LIVE, VU-mètre, sous-titres/traduction, texte animé par-dessus l'enregistrement. */
+class CalquesPlus(private val c: Context) {
+    private val wm = c.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val d = c.resources.displayMetrics.density
+    private val vues = ArrayList<View>()
+    private var vu: View? = null
+    private var sousTitre: TextView? = null
+    private var traduction: TextView? = null
+    private val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+
+    private fun params(w: Int, hh: Int): WindowManager.LayoutParams {
+        val p = WindowManager.LayoutParams(w, hh, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT)
+        p.gravity = Gravity.TOP or Gravity.START
+        return p
+    }
+
+    private fun ajouter(v: View, p: WindowManager.LayoutParams) { wm.addView(v, p); vues.add(v) }
+
+    fun badgeLive() {
+        val t = TextView(c)
+        t.text = "🔴 LIVE"
+        t.textSize = 14f
+        t.setTextColor(Color.WHITE)
+        t.setBackgroundColor(Color.argb(200, 185, 28, 28))
+        val q = (6 * d).toInt()
+        t.setPadding(q * 2, q, q * 2, q)
+        val p = params(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = (12 * d).toInt()
+        p.y = (40 * d).toInt()
+        ajouter(t, p)
+        val h = Handler(Looper.getMainLooper())
+        var on = true
+        val r = object : Runnable {
+            override fun run() { on = !on; t.alpha = if (on) 1f else 0.3f; h.postDelayed(this, 700) }
+        }
+        h.postDelayed(r, 700)
+    }
+
+    fun vuMetre(niveau: () -> Float) {
+        val fond = FrameLayout(c)
+        val barre = View(c)
+        barre.setBackgroundColor(Color.GREEN)
+        fond.setBackgroundColor(Color.argb(140, 30, 30, 30))
+        fond.addView(barre, FrameLayout.LayoutParams((6 * d).toInt(), 0, Gravity.BOTTOM))
+        val p = params((6 * d).toInt(), (90 * d).toInt())
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = (12 * d).toInt()
+        p.y = (90 * d).toInt()
+        ajouter(fond, p)
+        vu = fond
+        val h = Handler(Looper.getMainLooper())
+        val r = object : Runnable {
+            override fun run() {
+                val n = niveau().coerceIn(0f, 1f)
+                val lp = barre.layoutParams as FrameLayout.LayoutParams
+                lp.height = (n * 90 * d).toInt()
+                barre.setBackgroundColor(if (n > 0.85f) Color.RED else if (n > 0.5f) Color.YELLOW else Color.GREEN)
+                barre.layoutParams = lp
+                h.postDelayed(this, 120)
+            }
+        }
+        h.postDelayed(r, 120)
+    }
+
+    /** Sous-titre (bas) + traduction optionnelle (juste au-dessus), mis à jour par texte(). */
+    fun sousTitres(avecTraduction: Boolean) {
+        val dm = c.resources.displayMetrics
+        if (avecTraduction) {
+            val tt = TextView(c)
+            tt.textSize = 15f
+            tt.setTextColor(Color.YELLOW)
+            tt.setBackgroundColor(Color.argb(140, 0, 0, 0))
+            tt.gravity = Gravity.CENTER
+            val q = (8 * d).toInt()
+            tt.setPadding(q, q / 2, q, q / 2)
+            val p = params(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            p.gravity = Gravity.BOTTOM or Gravity.START
+            p.y = (110 * d).toInt()
+            ajouter(tt, p)
+            traduction = tt
+        }
+        val t = TextView(c)
+        t.textSize = 17f
+        t.setTextColor(Color.WHITE)
+        t.setBackgroundColor(Color.argb(160, 0, 0, 0))
+        t.gravity = Gravity.CENTER
+        val q = (10 * d).toInt()
+        t.setPadding(q, q / 2, q, q / 2)
+        val p = params(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        p.gravity = Gravity.BOTTOM or Gravity.START
+        p.y = (60 * d).toInt()
+        ajouter(t, p)
+        sousTitre = t
+    }
+
+    fun texteSousTitre(s: String) { sousTitre?.text = s }
+    fun texteTraduction(s: String) { traduction?.text = s }
+
+    /** Texte animé déclenché à la demande, disparaît tout seul après dureeMs. */
+    fun texteAnime(texte: String, couleur: Int, dureeMs: Long) {
+        val t = TextView(c)
+        t.text = texte
+        t.textSize = 26f
+        t.setTextColor(couleur)
+        t.setShadowLayer(6f, 2f, 2f, Color.BLACK)
+        val dm = c.resources.displayMetrics
+        val p = params(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = (dm.widthPixels * 0.1).toInt()
+        p.y = (dm.heightPixels * 0.35).toInt()
+        t.alpha = 0f
+        t.translationY = -40f
+        ajouter(t, p)
+        t.animate().alpha(1f).translationY(0f).setDuration(300).withEndAction {
+            t.postDelayed({
+                t.animate().alpha(0f).setDuration(300).withEndAction {
+                    try { wm.removeView(t) } catch (e: Exception) {}
+                    vues.remove(t)
+                }.start()
+            }, dureeMs)
+        }.start()
+    }
+
+    fun retirerTout() {
+        for (v in vues) { try { wm.removeView(v) } catch (e: Exception) {} }
+        vues.clear()
+        vu = null; sousTitre = null; traduction = null
+    }
+}

@@ -19,6 +19,10 @@ object Opt {
     val FORME_TXT = listOf("Ronde", "Carrée")
     val CAM_TXT = listOf("Caméra avant", "Caméra arrière")
     val VIT_TXT = listOf("1 (lent)", "2", "3", "4", "5", "6", "7", "8", "9", "10 (rapide)")
+    val COULEURS_TXT = listOf("Blanc", "Jaune", "Rouge", "Vert", "Cyan")
+    val COULEURS = intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.YELLOW, android.graphics.Color.RED, android.graphics.Color.GREEN, android.graphics.Color.CYAN)
+    val DUREE_TXT = listOf("2 s", "3 s", "4 s", "5 s", "7 s")
+    val DUREE = longArrayOf(2000, 3000, 4000, 5000, 7000)
 }
 
 object Cfg {

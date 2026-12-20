@@ -39,6 +39,8 @@ class MainActivity : Activity() {
     private lateinit var etat: TextView
     private lateinit var eFil: EditText
     private lateinit var ePro: EditText
+    private lateinit var eIntro: EditText
+    private lateinit var eOutro: EditText
     private var modeEnCours = 0
     private var videoAJouer: Uri? = null
     private val h = Handler(Looper.getMainLooper())
@@ -105,6 +107,7 @@ class MainActivity : Activity() {
         bPause = bouton(col, "⏸ Pause", "#374151") { pause() }
         etat = texte(col, "", 15f)
         bouton(col, "📂 Mes enregistrements", "#0f766e") { liste() }
+        bouton(col, "⭐ Marqueurs du dernier enregistrement", "#374151") { toast(Marqueurs.texte()) }
 
         texte(col, "⚙️ Vidéo", 18f)
         choix(col, "Résolution", Opt.RES_TXT, "res", 1)
@@ -121,6 +124,24 @@ class MainActivity : Activity() {
         choix(col, "Taille", Opt.TAILLE_TXT, "btaille", 1)
         choix(col, "Forme", Opt.FORME_TXT, "bforme", 0)
         choix(col, "Caméra", Opt.CAM_TXT, "bcam", 0)
+
+        texte(col, "🎙 Direct et sous-titres", 18f)
+        choix(col, "Badge LIVE clignotant", Opt.OUINON, "live", 0)
+        choix(col, "Indicateur de niveau sonore", Opt.OUINON, "vu", 0)
+        choix(col, "Transcription en direct (texte de ta voix, besoin d'internet)", Opt.OUINON, "trans", 0)
+        texte(col, "⭐ Pendant l'enregistrement : le panneau flottant aura un bouton pour noter un moment fort, et un pour afficher un texte animé.", 12f)
+
+        texte(col, "🎬 Intro / Outro automatiques", 18f)
+        texte(col, "Texte au début (vide = aucun) :", 14f)
+        eIntro = EditText(this)
+        eIntro.setText(Cfg.getStr(this, "introTxt", ""))
+        eIntro.setSingleLine(true)
+        col.addView(eIntro, lp())
+        texte(col, "Texte à la fin (vide = aucun) :", 14f)
+        eOutro = EditText(this)
+        eOutro.setText(Cfg.getStr(this, "outroTxt", ""))
+        eOutro.setSingleLine(true)
+        col.addView(eOutro, lp())
 
         texte(col, "🧰 Outils", 18f)
         choix(col, "Panneau flottant (pause, arrêt, dessin)", Opt.OUINON, "flot", 1)
@@ -147,6 +168,8 @@ class MainActivity : Activity() {
     private fun sauverTextes() {
         Cfg.setStr(this, "ptxt", ePro.text.toString())
         Cfg.setStr(this, "fil", eFil.text.toString())
+        Cfg.setStr(this, "introTxt", eIntro.text.toString())
+        Cfg.setStr(this, "outroTxt", eOutro.text.toString())
     }
 
     private fun envoyer(action: String) {
@@ -168,7 +191,7 @@ class MainActivity : Activity() {
         videoAJouer = vid
         val besoin = ArrayList<String>()
         val son = Cfg.get(this, "audio", 1)
-        if (son != 0 && !ok(Manifest.permission.RECORD_AUDIO)) besoin.add(Manifest.permission.RECORD_AUDIO)
+        if ((son != 0 || Cfg.get(this, "trans", 0) == 1) && !ok(Manifest.permission.RECORD_AUDIO)) besoin.add(Manifest.permission.RECORD_AUDIO)
         val bulle = mode == 1 || vid != null || Cfg.get(this, "bulle", 0) == 1
         if (bulle && !ok(Manifest.permission.CAMERA)) besoin.add(Manifest.permission.CAMERA)
         if (Build.VERSION.SDK_INT >= 33 && !ok(Manifest.permission.POST_NOTIFICATIONS)) besoin.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -185,7 +208,8 @@ class MainActivity : Activity() {
 
     private fun suite() {
         val besoinOverlay = modeEnCours == 1 || videoAJouer != null || Cfg.get(this, "bulle", 0) == 1 ||
-            Cfg.get(this, "flot", 1) == 1 || Cfg.getStr(this, "fil", "").isNotBlank() || Cfg.get(this, "prompt", 0) == 1
+            Cfg.get(this, "flot", 1) == 1 || Cfg.getStr(this, "fil", "").isNotBlank() || Cfg.get(this, "prompt", 0) == 1 ||
+            Cfg.get(this, "live", 0) == 1 || Cfg.get(this, "vu", 0) == 1 || Cfg.get(this, "trans", 0) == 1
         if (besoinOverlay && !Settings.canDrawOverlays(this)) {
             toast("Autorise « Afficher par-dessus les autres applis » pour Enregistreur, puis reviens et relance.")
             try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))) } catch (e: Exception) {}
