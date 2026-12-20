@@ -29,15 +29,36 @@ class DessinVue(c: Context) : View(c) {
     private var cur: Path? = null
     private val couleurs = intArrayOf(Color.RED, Color.YELLOW, Color.GREEN, Color.CYAN, Color.WHITE, Color.BLACK)
     private var ic = 0
+    @Volatile var modeGomme = false
 
     fun couleurSuivante() { ic = (ic + 1) % couleurs.size }
-    fun effacer() { traits.clear(); invalidate() }
+    fun effacerTout() { traits.clear(); invalidate() }
+    fun basculerGomme() { modeGomme = !modeGomme }
 
     override fun onDraw(cv: Canvas) {
         for (t in traits) cv.drawPath(t.first, t.second)
     }
 
+    private fun gommerPres(x: Float, y: Float) {
+        val rayon = 40f
+        val it = traits.iterator()
+        val b = android.graphics.RectF()
+        while (it.hasNext()) {
+            val t = it.next()
+            t.first.computeBounds(b, true)
+            b.inset(-rayon, -rayon)
+            if (b.contains(x, y)) it.remove()
+        }
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (modeGomme) {
+            when (e.action) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> gommerPres(e.x, e.y)
+            }
+            invalidate()
+            return true
+        }
         when (e.action) {
             MotionEvent.ACTION_DOWN -> {
                 val p = Path()
@@ -105,13 +126,18 @@ class Calques(private val c: Context) {
         }
     }
 
-    /** Bulle caméra. Renvoie un message d'erreur ou null. */
-    fun bulle(taille: Int, ronde: Boolean, avant: Boolean, cible: Int, x: Int, y: Int, deplacable: Boolean, onPret: ((Cam, SurfaceTexture) -> Unit)?): String? {
+    /**
+     * Bulle caméra avec Camera2 : l'aperçu reste affiché en continu dans la TextureView,
+     * sans jamais se figer ou disparaître, même quand MediaRecorder enregistre en parallèle.
+     * onSessionPrete(cam, surfaceVideo) permet au service de brancher aussi l'enregistrement
+     * sur la MÊME session caméra (indispensable avec Camera2 pour garder l'aperçu vivant).
+     */
+    fun bulle(taille: Int, ronde: Boolean, avant: Boolean, cible: Int, x: Int, y: Int, deplacable: Boolean,
+              surfaceVideoASuivre: android.view.Surface?, onSessionPrete: ((Cam) -> Unit)?): String? {
         val cm = Cam(c, avant, cible)
-        val err = cm.ouvrir()
-        if (err != null) return err
+        if (!cm.ouvrir()) return cm.erreur.ifEmpty { "ouverture caméra impossible" }
         cam = cm
-        val pv = cm.preview ?: return "aperçu indisponible"
+        val pv = cm.tailleApercu ?: return "aperçu indisponible"
         val portrait = cm.deg == 0 || cm.deg == 180
         val asp = if (portrait) pv.height.toDouble() / pv.width else pv.width.toDouble() / pv.height
         val tw: Int
@@ -127,15 +153,16 @@ class Calques(private val c: Context) {
             }
         }
         fl.clipToOutline = true
+        var lancee = false
         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, hh: Int) {
-                try {
-                    val k = cm.camera ?: return
-                    k.setPreviewTexture(st)
-                    k.startPreview()
-                    onPret?.invoke(cm, st)
-                } catch (e: Exception) {
-                }
+                if (lancee) return
+                lancee = true
+                st.setDefaultBufferSize(pv.width, pv.height)
+                val surfApercu = android.view.Surface(st)
+                val surfaces = if (surfaceVideoASuivre != null) listOf(surfApercu, surfaceVideoASuivre) else listOf(surfApercu)
+                val ok = cm.demarrerSession(surfaces, surfaceVideoASuivre)
+                if (ok) onSessionPrete?.invoke(cm) else info(cm.erreur)
             }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, hh: Int) {}
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
@@ -149,6 +176,8 @@ class Calques(private val c: Context) {
         bulleV = fl
         return null
     }
+
+    private fun info(t: String) { if (t.isNotBlank()) android.widget.Toast.makeText(c, t, android.widget.Toast.LENGTH_LONG).show() }
 
     private fun bt(col: LinearLayout, txt: String, f: () -> Unit): TextView {
         val t = TextView(c)
@@ -164,20 +193,26 @@ class Calques(private val c: Context) {
         return t
     }
 
-    fun panneau(onPause: () -> Unit, onStop: () -> Unit, avecDessin: Boolean, avecPrompt: Boolean, avecBulle: Boolean) {
+    private var btnGomme: TextView? = null
+    private var btnCrayon: TextView? = null
+
+    fun panneau(onPause: () -> Unit, onStop: () -> Unit, avecDessin: Boolean, avecPrompt: Boolean, avecBulle: Boolean, onMarquer: (() -> Unit)?, onTexte: (() -> Unit)?) {
         val col = LinearLayout(c)
         col.orientation = LinearLayout.VERTICAL
         col.setBackgroundColor(Color.argb(170, 17, 17, 17))
-        val poignee = bt(col, "≡") {}
-        btnPause = bt(col, "⏸") { onPause() }
-        bt(col, "⏹") { onStop() }
+        val poignee = bt(col, "≡ Déplacer") {}
+        btnPause = bt(col, "⏸ Pause") { onPause() }
+        bt(col, "⏹ Arrêter") { onStop() }
+        if (onMarquer != null) bt(col, "⭐ Marquer ce moment") { onMarquer() }
+        if (onTexte != null) bt(col, "🔤 Texte à l'écran") { onTexte() }
         if (avecDessin) {
-            bt(col, "✏️") { basculerDessin() }
-            bt(col, "🎨") { dessin?.couleurSuivante() }
-            bt(col, "🧽") { dessin?.effacer() }
+            btnCrayon = bt(col, "✏️ Dessiner : off") { basculerDessin() }
+            bt(col, "🎨 Changer couleur") { dessin?.couleurSuivante() }
+            btnGomme = bt(col, "🧹 Gomme : off") { basculerGomme() }
+            bt(col, "🗑 Tout effacer") { dessin?.effacerTout() }
         }
-        if (avecPrompt) bt(col, "📜") { val v = prompt; if (v != null) v.visibility = if (v.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
-        if (avecBulle) bt(col, "🙂") { val v = bulleV; if (v != null) v.visibility = if (v.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        if (avecPrompt) bt(col, "📜 Afficher/masquer texte à lire") { val v = prompt; if (v != null) v.visibility = if (v.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+        if (avecBulle) bt(col, "🙂 Afficher/masquer mon visage") { val v = bulleV; if (v != null) v.visibility = if (v.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
         val p = params(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true)
         p.x = (8 * d).toInt()
         p.y = (200 * d).toInt()
@@ -201,6 +236,14 @@ class Calques(private val c: Context) {
         dessinActif = !dessinActif
         p.flags = if (dessinActif) p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         try { wm.updateViewLayout(dv, p) } catch (e: Exception) {}
+        btnCrayon?.text = if (dessinActif) "✏️ Dessiner : on" else "✏️ Dessiner : off"
+    }
+
+    private fun basculerGomme() {
+        val dv = dessin ?: return
+        if (!dessinActif) basculerDessin()
+        dv.basculerGomme()
+        btnGomme?.text = if (dv.modeGomme) "🧹 Gomme : on" else "🧹 Gomme : off"
     }
 
     fun prompteur(texte: String, vitesse: Int) {

@@ -221,7 +221,9 @@ class RecService : Service() {
             if (err != null) info("Bulle caméra : " + err)
         }
         if (Cfg.get(this, "flot", 1) == 1 || mode == 1) {
-            c.panneau({ basculerPause() }, { arreter() }, mode == 0, prompt, mode == 0 && bulleOn)
+            c.panneau({ basculerPause() }, { arreter() }, mode == 0, prompt, mode == 0 && bulleOn,
+                { if (etat == 2 || etat == 3) { Marqueurs.ajouter(ecoule()); } },
+                { plus?.texteAnime("...", Opt.COULEURS[0], 3000) })
         }
         val cp = CalquesPlus(this)
         plus = cp
@@ -313,19 +315,62 @@ class RecService : Service() {
 
     private fun lancerCam() {
         notifier("Ouverture de la caméra...")
-        ouvrirCalques { cm, st -> demarrerCam(cm, st) }
+        val dm = resources.displayMetrics
+        val avant = Cfg.get(this, "bcam", 0) == 0
+        val cm = Cam(this, avant, Opt.RES[Cfg.get(this, "res", 1)])
+        if (!cm.ouvrir()) { message = "Échec caméra : " + cm.erreur; nettoyerEchec(); return }
+        val v = cm.tailleVideo ?: run { message = "Taille vidéo inconnue"; nettoyerEchec(); return }
+        val mr = preparerRecorderCam(v, cm.orientationVideo())
+        if (mr == null) { cm.fermer(); nettoyerEchec(); return }
+        recorder = mr
+        ouvrirCalquesAvecCamera(cm, mr.surface)
     }
 
-    private fun demarrerCam(cm: Cam, st: SurfaceTexture) {
-        if (etat != 1 || recorder != null) return
-        try {
-            val cam = cm.camera ?: throw Exception("caméra fermée")
-            val v = cm.video ?: throw Exception("taille inconnue")
-            cam.unlock()
+    /** Variante d'ouvrirCalques() pour le mode caméra seule : branche l'aperçu ET l'enregistrement sur la même session Camera2. */
+    private fun ouvrirCalquesAvecCamera(cm: Cam, surfaceVideo: Surface) {
+        if (!Settings.canDrawOverlays(this)) { message = "Autorisation d'affichage par-dessus manquante"; nettoyerEchec(); return }
+        val c = Calques(this)
+        calques = c
+        val dm = resources.displayMetrics
+        val err = c.bulle((dm.widthPixels * 0.7).toInt(), false, Cfg.get(this, "bcam", 0) == 0, Opt.RES[Cfg.get(this, "res", 1)],
+            (dm.widthPixels * 0.15).toInt(), (120 * dm.density).toInt(), true, surfaceVideo) { camPrete ->
+            h.post {
+                if (etat != 1) return@post
+                val r = recorder ?: return@post
+                try {
+                    r.start()
+                    t0 = System.currentTimeMillis()
+                    pauseTotal = 0L
+                    etat = 2
+                    notifier("Caméra en cours")
+                } catch (e: Exception) {
+                    message = "Échec démarrage enregistrement : " + e.message
+                    nettoyerEchec()
+                }
+            }
+        }
+        if (err != null) { message = "Échec caméra : " + err; nettoyerEchec(); return }
+        if (Cfg.get(this, "flot", 1) == 1) {
+            c.panneau({ basculerPause() }, { arreter() }, false, false, false,
+                { if (etat == 2 || etat == 3) Marqueurs.ajouter(ecoule()) },
+                { plus?.texteAnime("...", Opt.COULEURS[0], 3000) })
+        }
+        val cp = CalquesPlus(this)
+        plus = cp
+        if (Cfg.get(this, "live", 0) == 1) cp.badgeLive()
+        Marqueurs.reset()
+    }
+
+    /**
+     * Prépare le MediaRecorder AVANT d'ouvrir la session Camera2 : Camera2 exige la surface
+     * d'enregistrement dès la création de session pour que l'aperçu et l'enregistrement
+     * cohabitent sans jamais couper l'un ou l'autre.
+     */
+    private fun preparerRecorderCam(v: android.util.Size, orientation: Int): MediaRecorder? {
+        return try {
             val mr = MediaRecorder()
-            mr.setCamera(cam)
             if (micOn) mr.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
-            mr.setVideoSource(MediaRecorder.VideoSource.CAMERA)
+            mr.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
             if (micOn) {
@@ -336,13 +381,24 @@ class RecService : Service() {
             mr.setVideoSize(v.width, v.height)
             mr.setVideoFrameRate(min(30, Opt.FPS[Cfg.get(this, "fps", 1)]))
             mr.setVideoEncodingBitRate(Opt.DEBIT[Cfg.get(this, "debit", 2)] * 1000000)
-            mr.setOrientationHint(cm.orientVideo())
+            mr.setOrientationHint(orientation)
             nomSortie = Stock.nomHoro("Camera", "mp4")
             val s = Stock.creer(this, nomSortie)
             sortie = s
             s.appliquer(mr)
-            mr.setPreviewDisplay(Surface(st))
             mr.prepare()
+            mr
+        } catch (e: Exception) {
+            message = "Échec préparation caméra : " + e.message
+            null
+        }
+    }
+
+    private fun demarrerCam(cm: Cam) {
+        if (etat != 1 || recorder != null) return
+        try {
+            val v = cm.tailleVideo ?: throw Exception("taille vidéo inconnue")
+            val mr = preparerRecorderCam(v, cm.orientationVideo()) ?: throw Exception("préparation impossible")
             recorder = mr
             mr.start()
             t0 = System.currentTimeMillis()
