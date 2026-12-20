@@ -5,30 +5,26 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.ParcelFileDescriptor
-import android.provider.MediaStore
+import android.provider.Settings
 import android.util.DisplayMetrics
+import android.view.Surface
 import android.view.WindowManager
+import android.widget.Toast
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -41,7 +37,7 @@ class RecService : Service() {
         const val A_STOP = "com.v75eur.rec.STOP"
         const val A_PAUSE = "com.v75eur.rec.PAUSE"
         const val A_RESUME = "com.v75eur.rec.RESUME"
-        @Volatile var etat = 0          // 0 arrêté, 1 compte à rebours, 2 enregistre, 3 pause
+        @Volatile var etat = 0          // 0 arrêté, 1 préparation, 2 enregistre, 3 pause
         @Volatile var message = ""
         @Volatile var t0 = 0L
         @Volatile var tPause = 0L
@@ -58,15 +54,21 @@ class RecService : Service() {
     private var projection: MediaProjection? = null
     private var recorder: MediaRecorder? = null
     private var vd: VirtualDisplay? = null
-    private var pfd: ParcelFileDescriptor? = null
-    private var uri: Uri? = null
-    private var fichier: File? = null
-    private var nomFichier = ""
+    private var sortie: Sortie? = null
+    private var videoTmp: File? = null
+    private var audioTmp: File? = null
+    private var audio: AudioEngine? = null
+    private var calques: Calques? = null
+    private var mode = 0
     private var code = 0
     private var data: Intent? = null
     private var restant = 0
     private var termine = false
-    private var micActif = false
+    private var micOn = false
+    private var intOn = false
+    private var bulleOn = false
+    private var travaux = 0
+    private var nomSortie = ""
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -76,10 +78,12 @@ class RecService : Service() {
             A_STOP -> arreter()
             A_PAUSE -> pause(true)
             A_RESUME -> pause(false)
-            else -> if (etat == 0) stopSelf()
+            else -> if (etat == 0 && travaux == 0) stopSelf()
         }
         return START_NOT_STICKY
     }
+
+    private fun info(t: String) { Toast.makeText(applicationContext, t, Toast.LENGTH_LONG).show() }
 
     private fun act(a: String): PendingIntent =
         PendingIntent.getService(this, a.hashCode(), Intent(this, RecService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -87,7 +91,7 @@ class RecService : Service() {
     private fun construire(texte: String): Notification {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CH) else Notification.Builder(this)
         val ouvrir = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        b.setContentTitle("Enregistreur d'écran")
+        b.setContentTitle("Enregistreur")
         b.setContentText(texte)
         b.setSmallIcon(android.R.drawable.ic_menu_camera)
         b.setOngoing(true)
@@ -103,10 +107,7 @@ class RecService : Service() {
     }
 
     private fun notifier(texte: String) {
-        try {
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NID, construire(texte))
-        } catch (e: Exception) {
-        }
+        try { (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NID, construire(texte)) } catch (e: Exception) {}
     }
 
     private fun premierPlan(texte: String) {
@@ -116,8 +117,12 @@ class RecService : Service() {
         }
         val n = construire(texte)
         if (Build.VERSION.SDK_INT >= 29) {
-            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            if (Build.VERSION.SDK_INT >= 30 && micActif) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            var type = if (mode == 0) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+            if (Build.VERSION.SDK_INT >= 30) {
+                if (micOn || intOn) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (mode == 1 || bulleOn) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            if (type == 0) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
             startForeground(NID, n, type)
         } else {
             startForeground(NID, n)
@@ -125,25 +130,30 @@ class RecService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun demarrer(intent: Intent) {
+    private fun demarrer(i: Intent) {
         if (etat != 0) return
         termine = false
         message = ""
-        code = intent.getIntExtra("code", 0)
-        data = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("data", Intent::class.java) else intent.getParcelableExtra("data")
-        micActif = Cfg.get(this, "audio", 1) == 1 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        mode = i.getIntExtra("mode", 0)
+        code = i.getIntExtra("code", 0)
+        data = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra("data", Intent::class.java) else i.getParcelableExtra("data")
+        val son = Cfg.get(this, "audio", 1)
+        val pm = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val pc = checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val ov = Settings.canDrawOverlays(this)
+        micOn = pm && (if (mode == 1) son != 0 else (son == 1 || son == 3))
+        intOn = mode == 0 && pm && Build.VERSION.SDK_INT >= 29 && (son == 2 || son == 3)
+        bulleOn = mode == 0 && pc && ov && (i.getBooleanExtra("bulle", false) || Cfg.get(this, "bulle", 0) == 1)
         try {
             premierPlan("Préparation...")
         } catch (e: Exception) {
             message = "Impossible de démarrer : " + e.message
-            stopSelf()
+            nettoyerEchec()
             return
         }
-        if (data == null) {
-            message = "Autorisation d'écran manquante"
-            stopSelf()
-            return
-        }
+        if (mode == 0 && data == null) { message = "Autorisation d'écran manquante"; nettoyerEchec(); return }
+        if (mode == 1 && (!pc || !ov)) { message = "Caméra ou « afficher par-dessus les autres applis » non autorisés"; nettoyerEchec(); return }
+        if ((son == 2 || son == 3) && Build.VERSION.SDK_INT < 29) info("Son interne indisponible avant Android 10")
         etat = 1
         pauseTotal = 0L
         restant = Opt.CD[Cfg.get(this, "cd", 1)]
@@ -158,6 +168,15 @@ class RecService : Service() {
         h.postDelayed({ compte() }, 1000)
     }
 
+    private fun lancer() {
+        try {
+            if (mode == 1) lancerCam() else lancerEcran()
+        } catch (e: Exception) {
+            message = "Échec du démarrage : " + e.message
+            nettoyerEchec()
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun tailleEcran(): DisplayMetrics {
         val dm = DisplayMetrics()
@@ -167,77 +186,135 @@ class RecService : Service() {
 
     private fun r16(v: Double): Int = max(16, (v / 16.0).roundToInt() * 16)
 
-    private fun ouvrirSortie(): ParcelFileDescriptor {
-        nomFichier = "Enregistrement_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
-        if (Build.VERSION.SDK_INT >= 29) {
-            val v = ContentValues()
-            v.put(MediaStore.Video.Media.DISPLAY_NAME, nomFichier)
-            v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            v.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Enregistreur")
-            v.put(MediaStore.Video.Media.IS_PENDING, 1)
-            val u = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v) ?: throw Exception("galerie inaccessible")
-            uri = u
-            return contentResolver.openFileDescriptor(u, "rw") ?: throw Exception("fichier inaccessible")
+    private fun ouvrirCalques(cb: ((Cam, SurfaceTexture) -> Unit)?) {
+        if (!Settings.canDrawOverlays(this)) return
+        val c = Calques(this)
+        calques = c
+        val dm = resources.displayMetrics
+        val dens = dm.density
+        val prompt = Cfg.get(this, "prompt", 0) == 1 && Cfg.getStr(this, "ptxt", "").isNotBlank()
+        if (mode == 0) {
+            val fil = Cfg.getStr(this, "fil", "").trim()
+            if (fil.isNotEmpty()) c.filigrane(fil)
+            c.dessin()
         }
-        val dir = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: throw Exception("stockage indisponible")
-        dir.mkdirs()
-        val f = File(dir, nomFichier)
-        fichier = f
-        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
+        if (prompt) c.prompteur(Cfg.getStr(this, "ptxt", ""), Cfg.get(this, "pvit", 3) + 1)
+        val avant = Cfg.get(this, "bcam", 0) == 0
+        if (mode == 1) {
+            val err = c.bulle((dm.widthPixels * 0.7).toInt(), false, avant, Opt.RES[Cfg.get(this, "res", 1)], (dm.widthPixels * 0.15).toInt(), (120 * dens).toInt(), true, cb)
+            if (err != null) throw Exception(err)
+        } else if (bulleOn) {
+            val tp = (Opt.TAILLE[Cfg.get(this, "btaille", 1)] * dens).toInt()
+            val err = c.bulle(tp, Cfg.get(this, "bforme", 0) == 0, avant, 480, (12 * dens).toInt(), (80 * dens).toInt(), true, null)
+            if (err != null) info("Bulle caméra : " + err)
+        }
+        if (Cfg.get(this, "flot", 1) == 1 || mode == 1) {
+            c.panneau({ basculerPause() }, { arreter() }, mode == 0, prompt, mode == 0 && bulleOn)
+        }
+    }
+
+    private fun basculerPause() {
+        if (etat == 2) pause(true) else if (etat == 3) pause(false)
     }
 
     @Suppress("DEPRECATION")
-    private fun lancer() {
+    private fun lancerEcran() {
+        val dm = tailleEcran()
+        val cw = dm.widthPixels
+        val chh = dm.heightPixels
+        val ori = Cfg.get(this, "ori", 0)
+        val portrait = when (ori) { 1 -> true; 2 -> false; else -> chh >= cw }
+        val court = min(Opt.RES[Cfg.get(this, "res", 1)], min(cw, chh))
+        val ratio = max(cw, chh).toDouble() / min(cw, chh).toDouble()
+        val sh = r16(court.toDouble())
+        val lg = r16(court * ratio)
+        val w = if (portrait) sh else lg
+        val hh = if (portrait) lg else sh
+        val fps = Opt.FPS[Cfg.get(this, "fps", 1)]
+        val debit = Opt.DEBIT[Cfg.get(this, "debit", 2)] * 1000000
+
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val p = mpm.getMediaProjection(code, data!!)
+        p.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() { h.post { if (etat != 0) arreter() } }
+        }, h)
+        projection = p
+
+        nomSortie = Stock.nomHoro("Enregistrement", "mp4")
+        sortie = Stock.creer(this, nomSortie)
+        val vt = File(cacheDir, "v_" + System.currentTimeMillis() + ".mp4")
+        videoTmp = vt
+        val mr = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
+        mr.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+        mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+        mr.setVideoSize(w, hh)
+        mr.setVideoFrameRate(fps)
+        mr.setVideoEncodingBitRate(debit)
+        mr.setOutputFile(vt.absolutePath)
+        mr.prepare()
+        recorder = mr
+
+        ouvrirCalques(null)
+        vd = p.createVirtualDisplay("rec", w, hh, dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, mr.surface, null, null)
+
+        if (micOn || intOn) {
+            val af = File(cacheDir, "a_" + System.currentTimeMillis() + ".m4a")
+            val ae = AudioEngine(p, micOn, intOn, af)
+            if (ae.demarrer()) {
+                audio = ae
+                audioTmp = af
+            } else {
+                info("Son indisponible : la vidéo sera sans son." + (if (ae.erreur.isNotBlank()) " (" + ae.erreur.trim() + ")" else ""))
+            }
+        }
+        mr.start()
+        t0 = System.currentTimeMillis()
+        pauseTotal = 0L
+        etat = 2
+        notifier("Enregistrement · " + w + "x" + hh + " · " + fps + " i/s")
+    }
+
+    private fun lancerCam() {
+        notifier("Ouverture de la caméra...")
+        ouvrirCalques { cm, st -> demarrerCam(cm, st) }
+    }
+
+    private fun demarrerCam(cm: Cam, st: SurfaceTexture) {
+        if (etat != 1 || recorder != null) return
         try {
-            val dm = tailleEcran()
-            val cw = dm.widthPixels
-            val chh = dm.heightPixels
-            val ori = Cfg.get(this, "ori", 0)
-            val portrait = when (ori) { 1 -> true; 2 -> false; else -> chh >= cw }
-            val court = min(Opt.RES[Cfg.get(this, "res", 1)], min(cw, chh))
-            val ratio = max(cw, chh).toDouble() / min(cw, chh).toDouble()
-            val sh = r16(court.toDouble())
-            val lg = r16(court * ratio)
-            val w = if (portrait) sh else lg
-            val hh = if (portrait) lg else sh
-            val fps = Opt.FPS[Cfg.get(this, "fps", 1)]
-            val debit = Opt.DEBIT[Cfg.get(this, "debit", 2)] * 1000000
-
-            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val p = mpm.getMediaProjection(code, data!!)
-            p.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() { h.post { if (etat != 0) arreter() } }
-            }, h)
-            projection = p
-
-            pfd = ouvrirSortie()
-            val mr = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
-            if (micActif) mr.setAudioSource(MediaRecorder.AudioSource.MIC)
-            mr.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            val cam = cm.camera ?: throw Exception("caméra fermée")
+            val v = cm.video ?: throw Exception("taille inconnue")
+            cam.unlock()
+            val mr = MediaRecorder()
+            mr.setCamera(cam)
+            if (micOn) mr.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+            mr.setVideoSource(MediaRecorder.VideoSource.CAMERA)
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            if (micActif) {
+            if (micOn) {
                 mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 mr.setAudioEncodingBitRate(128000)
                 mr.setAudioSamplingRate(44100)
             }
-            mr.setVideoSize(w, hh)
-            mr.setVideoFrameRate(fps)
-            mr.setVideoEncodingBitRate(debit)
-            mr.setOutputFile(pfd!!.fileDescriptor)
+            mr.setVideoSize(v.width, v.height)
+            mr.setVideoFrameRate(min(30, Opt.FPS[Cfg.get(this, "fps", 1)]))
+            mr.setVideoEncodingBitRate(Opt.DEBIT[Cfg.get(this, "debit", 2)] * 1000000)
+            mr.setOrientationHint(cm.orientVideo())
+            nomSortie = Stock.nomHoro("Camera", "mp4")
+            val s = Stock.creer(this, nomSortie)
+            sortie = s
+            s.appliquer(mr)
+            mr.setPreviewDisplay(Surface(st))
             mr.prepare()
             recorder = mr
-
-            vd = p.createVirtualDisplay("rec", w, hh, dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, mr.surface, null, null)
             mr.start()
             t0 = System.currentTimeMillis()
             pauseTotal = 0L
             etat = 2
-            notifier("Enregistrement en cours · " + w + "x" + hh + " · " + fps + " i/s" + (if (micActif) " · micro" else ""))
+            notifier("Caméra en cours · " + v.width + "x" + v.height)
         } catch (e: Exception) {
-            message = "Échec du démarrage : " + e.message
-            etat = 2
-            termine = false
+            message = "Échec caméra : " + e.message
             nettoyerEchec()
         }
     }
@@ -250,19 +327,19 @@ class RecService : Service() {
         recorder = null
         try { vd?.release() } catch (e: Exception) {}
         vd = null
+        try { audio?.arreter() } catch (e: Exception) {}
+        audio = null
         try { projection?.stop() } catch (e: Exception) {}
         projection = null
-        try { pfd?.close() } catch (e: Exception) {}
-        pfd = null
-        try {
-            val u = uri
-            if (u != null) contentResolver.delete(u, null, null)
-            fichier?.delete()
-        } catch (e: Exception) {}
-        uri = null
-        fichier = null
+        try { calques?.retirerTout() } catch (e: Exception) {}
+        calques = null
+        val s = sortie
+        if (s != null) Stock.finir(this, s, false)
+        sortie = null
+        videoTmp?.delete(); videoTmp = null
+        audioTmp?.delete(); audioTmp = null
         stopForeground(true)
-        stopSelf()
+        if (travaux == 0) stopSelf()
     }
 
     private fun pause(p: Boolean) {
@@ -270,23 +347,26 @@ class RecService : Service() {
         try {
             if (p && etat == 2) {
                 recorder?.pause()
+                audio?.pause = true
                 tPause = System.currentTimeMillis()
                 etat = 3
             } else if (!p && etat == 3) {
                 recorder?.resume()
+                audio?.pause = false
                 pauseTotal += System.currentTimeMillis() - tPause
                 etat = 2
             }
         } catch (e: Exception) {
             message = "Pause impossible : " + e.message
         }
+        calques?.majPause(etat == 3)
         notifier(if (etat == 3) "En pause" else "Enregistrement en cours")
     }
 
     private fun arreter() {
         if (termine) return
         val avant = etat
-        if (avant == 0) { stopSelf(); return }
+        if (avant == 0) { if (travaux == 0) stopSelf(); return }
         termine = true
         etat = 0
         h.removeCallbacksAndMessages(null)
@@ -295,35 +375,68 @@ class RecService : Service() {
         if (r != null) {
             try { r.stop() } catch (e: RuntimeException) { ok = false }
             try { r.release() } catch (e: Exception) {}
+        } else {
+            ok = false
         }
         recorder = null
         try { vd?.release() } catch (e: Exception) {}
         vd = null
+        val ae = audio
+        audio = null
+        try { ae?.arreter() } catch (e: Exception) {}
         try { projection?.stop() } catch (e: Exception) {}
         projection = null
-        try { pfd?.close() } catch (e: Exception) {}
-        pfd = null
-        val u = uri
-        val f = fichier
-        try {
-            if (u != null) {
-                if (ok) {
-                    val v = ContentValues()
-                    v.put(MediaStore.Video.Media.IS_PENDING, 0)
-                    contentResolver.update(u, v, null, null)
-                } else {
-                    contentResolver.delete(u, null, null)
-                }
-            } else if (f != null && !ok) {
-                f.delete()
-            }
-        } catch (e: Exception) {
+        try { calques?.retirerTout() } catch (e: Exception) {}
+        calques = null
+        val s = sortie
+        sortie = null
+        val vt = videoTmp
+        val at = audioTmp
+        videoTmp = null
+        audioTmp = null
+
+        if (s == null) { stopForeground(true); if (travaux == 0) stopSelf(); return }
+        if (mode == 1 || vt == null) {
+            Stock.finir(this, s, ok)
+            message = if (ok) "✅ Sauvegardé : " + nomSortie else "Enregistrement trop court, non conservé."
+            vt?.delete(); at?.delete()
+            stopForeground(true)
+            if (travaux == 0) stopSelf()
+            return
         }
-        uri = null
-        fichier = null
-        message = if (ok) "✅ Sauvegardé : " + nomFichier else "Enregistrement trop court, non conservé."
-        stopForeground(true)
-        stopSelf()
+        if (!ok) {
+            Stock.finir(this, s, false)
+            vt.delete(); at?.delete()
+            message = "Enregistrement trop court, non conservé."
+            stopForeground(true)
+            if (travaux == 0) stopSelf()
+            return
+        }
+        message = "Finalisation..."
+        notifier("Finalisation de la vidéo...")
+        travaux++
+        val nom = nomSortie
+        Thread {
+            var res = false
+            var err = ""
+            try {
+                Stock.fusionner(vt, if (ae != null) at else null, s)
+                res = true
+            } catch (e: Exception) {
+                err = e.message ?: "erreur"
+            }
+            vt.delete()
+            at?.delete()
+            h.post {
+                Stock.finir(this, s, res)
+                message = if (res) "✅ Sauvegardé : " + nom else "Échec de l'enregistrement : " + err
+                travaux--
+                if (etat == 0 && travaux == 0) {
+                    stopForeground(true)
+                    stopSelf()
+                }
+            }
+        }.start()
     }
 
     override fun onDestroy() {
@@ -332,8 +445,9 @@ class RecService : Service() {
             etat = 0
             try { recorder?.release() } catch (e: Exception) {}
             try { vd?.release() } catch (e: Exception) {}
+            try { audio?.arreter() } catch (e: Exception) {}
             try { projection?.stop() } catch (e: Exception) {}
-            try { pfd?.close() } catch (e: Exception) {}
+            try { calques?.retirerTout() } catch (e: Exception) {}
         }
         super.onDestroy()
     }
