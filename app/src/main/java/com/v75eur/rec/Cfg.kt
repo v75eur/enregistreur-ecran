@@ -10,13 +10,21 @@ object Opt {
     val DEBIT = intArrayOf(1, 2, 4, 6, 8, 12)
     val DEBIT_TXT = listOf("1 Mb/s (petit fichier)", "2 Mb/s", "4 Mb/s (recommandé)", "6 Mb/s", "8 Mb/s", "12 Mb/s (haute qualité)")
     val ORI_TXT = listOf("Auto (comme l'écran)", "Portrait", "Paysage")
-    val AUDIO_TXT = listOf("Aucun son", "Micro")
+    val AUDIO_TXT = listOf("Aucun son", "Micro", "Son interne (Android 10+)", "Micro + son interne (Android 10+)")
     val CD = intArrayOf(0, 3, 5, 10)
     val CD_TXT = listOf("Aucun", "3 secondes", "5 secondes", "10 secondes")
+    val OUINON = listOf("Non", "Oui")
+    val TAILLE = intArrayOf(90, 130, 180)
+    val TAILLE_TXT = listOf("Petite", "Moyenne", "Grande")
+    val FORME_TXT = listOf("Ronde", "Carrée")
+    val CAM_TXT = listOf("Caméra avant", "Caméra arrière")
+    val VIT_TXT = listOf("1 (lent)", "2", "3", "4", "5", "6", "7", "8", "9", "10 (rapide)")
 }
 
 object Cfg {
     private fun p(c: Context) = c.getSharedPreferences("rec", Context.MODE_PRIVATE)
     fun get(c: Context, k: String, d: Int): Int = p(c).getInt(k, d)
     fun set(c: Context, k: String, v: Int) { p(c).edit().putInt(k, v).apply() }
+    fun getStr(c: Context, k: String, d: String): String = p(c).getString(k, d) ?: d
+    fun setStr(c: Context, k: String, v: String) { p(c).edit().putString(k, v).apply() }
 }
