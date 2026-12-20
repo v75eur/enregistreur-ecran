@@ -213,11 +213,11 @@ class RecService : Service() {
         if (prompt) c.prompteur(Cfg.getStr(this, "ptxt", ""), Cfg.get(this, "pvit", 3) + 1)
         val avant = Cfg.get(this, "bcam", 0) == 0
         if (mode == 1) {
-            val err = c.bulle((dm.widthPixels * 0.7).toInt(), false, avant, Opt.RES[Cfg.get(this, "res", 1)], (dm.widthPixels * 0.15).toInt(), (120 * dens).toInt(), true, cb)
+            val err = c.bulle((dm.widthPixels * 0.7).toInt(), false, avant, Opt.RES[Cfg.get(this, "res", 1)], (dm.widthPixels * 0.15).toInt(), (120 * dens).toInt(), true, null, null)
             if (err != null) throw Exception(err)
         } else if (bulleOn) {
             val tp = (Opt.TAILLE[Cfg.get(this, "btaille", 1)] * dens).toInt()
-            val err = c.bulle(tp, Cfg.get(this, "bforme", 0) == 0, avant, 480, (12 * dens).toInt(), (80 * dens).toInt(), true, null)
+            val err = c.bulle(tp, Cfg.get(this, "bforme", 0) == 0, avant, 480, (12 * dens).toInt(), (80 * dens).toInt(), true, null, null)
             if (err != null) info("Bulle caméra : " + err)
         }
         if (Cfg.get(this, "flot", 1) == 1 || mode == 1) {
